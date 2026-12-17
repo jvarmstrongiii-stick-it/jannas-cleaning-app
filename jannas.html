@@ -17,7 +17,7 @@
 <script type="text/babel">
 const { useState, useEffect, useRef } = React;
 
-const APP_REV = 45;
+const APP_REV = 46;
 
 // ── Supabase config ──────────────────────────────────────────────
 const SUPABASE_URL = "https://hcoslltuiltkkbqcgtzm.supabase.co";
@@ -2017,6 +2017,15 @@ function JannasDashboard() {
         rows.push({ ...f, calendar_id: cfg.calendar_id,
           client_id: skip ? null : (prev?.client_id ?? matchClient(f, clients, properties, calAliases)),
           job_id: skip ? null : (prev?.job_id ?? null), ignored: skip || (prev?.ignored ?? false), synced_at: syncedAt });
+      }
+      // Events we had inside this window that Google no longer returns at all
+      // (e.g. a repeating series ended with "this and following", or the
+      // series deleted) — treat as cancelled so their jobs get cancelled too.
+      const seen = new Set(rows.map(r => r.id));
+      const winFrom = base.get("timeMin").slice(0, 10), winTo = base.get("timeMax").slice(0, 10);
+      for (const e of calEvents) {
+        if (e.calendar_id === cfg.calendar_id && !seen.has(e.id) && e.status !== "cancelled"
+            && e.start_date > winFrom && e.start_date < winTo) rows.push({ ...e, status: "cancelled", synced_at: syncedAt });
       }
       for (let i = 0; i < rows.length; i += 500) {
         const { error } = await supabase.from('calendar_events').upsert(rows.slice(i, i + 500), { onConflict: 'id' });

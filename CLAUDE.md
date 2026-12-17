@@ -167,7 +167,11 @@ id), matches clients via `matchClient()` (remembered title alias in
 "1705 wesley" in location), then `materializeJobs()` creates/updates jobs
 keyed by `jobs.gcal_event_id` (unique). Google owns date/time/location/
 cancellation; app-side price/cleaner/notes are kept. Ended events →
-completed (billable); cancelled → cancelled. Repeating series frequency
+completed (billable); cancelled → cancelled. Repeating events: fetched
+with singleEvents=true, so each occurrence is its own row/job (same title →
+one "Needs a client" row). Occurrences Google stops returning inside the
+window (series ended "this and following" / deleted) are marked cancelled
+by the sync (r46) — Google doesn't always send those as cancelled. Repeating series frequency
 from the master event's RRULE. Unmatched events show in Schedule →
 "Needs a client", GROUPED BY TITLE (r43) — Assign applies to every event
 with that title (+ Remember = alias for future ones); the picker also has "+ New client…" (r45,
