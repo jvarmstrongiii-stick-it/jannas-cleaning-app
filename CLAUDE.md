@@ -169,7 +169,16 @@ keyed by `jobs.gcal_event_id` (unique). Google owns date/time/location/
 cancellation; app-side price/cleaner/notes are kept. Ended events →
 completed (billable); cancelled → cancelled. Repeating series frequency
 from the master event's RRULE. Unmatched events show in Schedule →
-"Needs a client" (Assign + Remember, or Ignore). `gcalSyncing` ref
+"Needs a client", GROUPED BY TITLE (r43) — Assign applies to every event
+with that title (+ Remember = alias for future ones); "Not work" hides every
+event with that title and saves the key in `app_settings.gcal.ignore_keys`
+so future syncs skip it. Reality check (r43): Janna connected her MAIN
+calendar (jannalflexer@gmail.com), not a dedicated work one — birthdays,
+daycare, bills, doctor visits all mixed in (482 events, 61 titles on first
+sync). So `isNonWorkEvent()` auto-skips Google's non-default eventTypes
+(Contacts birthdays etc.) and birthday/anniversary titles, and
+`dropCalJobs()` deletes un-invoiced jobs made from events that become
+ignored (first sync turned "Jack Armstrong's birthday" into a job). `gcalSyncing` ref
 prevents overlapping syncs (connect + auto-sync once doubled every job).
 Bill from Schedule (Invoices top bar): month → completed un-invoiced jobs
 grouped per client (optional one-per-property), creates invoices via

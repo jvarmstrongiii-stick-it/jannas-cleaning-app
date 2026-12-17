@@ -17,7 +17,7 @@
 <script type="text/babel">
 const { useState, useEffect, useRef } = React;
 
-const APP_REV = 42;
+const APP_REV = 43;
 
 // ── Supabase config ──────────────────────────────────────────────
 const SUPABASE_URL = "https://hcoslltuiltkkbqcgtzm.supabase.co";
@@ -578,6 +578,12 @@ function eventFields(ev) {
     all_day: allDay, status: ev.status || "confirmed", recurring_event_id: ev.recurringEventId || null,
     html_link: ev.htmlLink || null, google_updated: ev.updated || null,
   };
+}
+// Never cleanings: Google's auto events (Contacts birthdays, Gmail, out of
+// office, focus time…) and birthday/anniversary titles. Janna's main calendar
+// mixes life and work, so these are skipped (and any job they made dropped).
+function isNonWorkEvent(ev, f) {
+  return (!!ev.eventType && ev.eventType !== "default") || /\b(birthday|anniversary|b-?day)\b/i.test(f.summary || "");
 }
 // Match an event to a client: remembered title -> client name in title ->
 // saved property / client address in location or title.
@@ -1993,6 +1999,7 @@ function JannasDashboard() {
       } while (pageToken);
 
       const prevById = Object.fromEntries(calEvents.map(e => [e.id, e]));
+      const ignoreKeys = new Set(cfg.ignore_keys || []); // titles hidden with "Not work"
       const syncedAt = new Date().toISOString();
       const rows = [];
       for (const ev of items) {
@@ -2001,9 +2008,10 @@ function JannasDashboard() {
           if (prev) rows.push({ ...prev, status: "cancelled", synced_at: syncedAt });
           continue;
         }
+        const skip = isNonWorkEvent(ev, f) || ignoreKeys.has(normKey(f.summary));
         rows.push({ ...f, calendar_id: cfg.calendar_id,
-          client_id: prev?.client_id ?? matchClient(f, clients, properties, calAliases),
-          job_id: prev?.job_id ?? null, ignored: prev?.ignored ?? false, synced_at: syncedAt });
+          client_id: skip ? null : (prev?.client_id ?? matchClient(f, clients, properties, calAliases)),
+          job_id: skip ? null : (prev?.job_id ?? null), ignored: skip || (prev?.ignored ?? false), synced_at: syncedAt });
       }
       for (let i = 0; i < rows.length; i += 500) {
         const { error } = await supabase.from('calendar_events').upsert(rows.slice(i, i + 500), { onConflict: 'id' });
@@ -2015,6 +2023,7 @@ function JannasDashboard() {
       for (const sid of needSeries.slice(0, 50)) {
         try { const m = await gapi(token, calPath + "/" + encodeURIComponent(sid)); recurrenceById[sid] = rruleToRecurrence(m.recurrence); } catch {}
       }
+      await dropCalJobs(rows.filter(r => r.ignored).map(r => r.id));
       const res = await materializeJobs(rows, recurrenceById);
       const value = { ...cfg, last_sync: syncedAt };
       await supabase.from('app_settings').upsert({ key: 'gcal', value, updated_at: syncedAt });
@@ -2032,13 +2041,14 @@ function JannasDashboard() {
     if (!clientId) { showNotif("⚠️ Pick a client"); return; }
     try {
       const key = normKey(ev.summary);
-      const targets = calEvents.filter(e => e.id === ev.id || (remember && !e.client_id && !e.ignored && normKey(e.summary) === key));
+      const targets = calEvents.filter(e => e.id === ev.id || (!e.client_id && !e.ignored && normKey(e.summary) === key)); // the whole title group; "Remember" = future ones too
       if (remember) {
         const { error } = await supabase.from('calendar_aliases').upsert({ key, client_id: clientId });
         if (error) throw error;
       }
-      for (const t of targets) {
-        const { error } = await supabase.from('calendar_events').update({ client_id: clientId }).eq('id', t.id);
+      const ids = targets.map(t => t.id);
+      for (let i = 0; i < ids.length; i += 100) {
+        const { error } = await supabase.from('calendar_events').update({ client_id: clientId }).in('id', ids.slice(i, i + 100));
         if (error) throw error;
       }
       const res = await materializeJobs(targets.map(t => ({ ...t, client_id: clientId })));
@@ -2048,10 +2058,36 @@ function JannasDashboard() {
     } catch (err) { showNotif("⚠️ " + err.message); }
   }
 
+  // Delete jobs that came from these calendar events (never invoiced ones).
+  async function dropCalJobs(eventIds) {
+    const ids = new Set(eventIds);
+    const doomed = jobs.filter(j => j.gcal_event_id && ids.has(j.gcal_event_id) && !billedJobIds.has(j.id)).map(j => j.id);
+    for (let i = 0; i < doomed.length; i += 100) {
+      const { error } = await supabase.from('jobs').delete().in('id', doomed.slice(i, i + 100));
+      if (error) throw error;
+    }
+    return doomed.length;
+  }
+
+  // "Not work": hide EVERY event with this title, now and on future syncs
+  // (title key saved in app_settings.gcal.ignore_keys).
   async function ignoreCalEvent(ev) {
-    const { error } = await supabase.from('calendar_events').update({ ignored: true }).eq('id', ev.id);
-    if (error) { showNotif("⚠️ " + error.message); return; }
-    setCalEvents(p => p.map(e => e.id === ev.id ? { ...e, ignored: true } : e));
+    try {
+      const key = normKey(ev.summary);
+      const ids = calEvents.filter(e => normKey(e.summary) === key && !e.ignored).map(e => e.id);
+      for (let i = 0; i < ids.length; i += 100) {
+        const { error } = await supabase.from('calendar_events').update({ ignored: true }).in('id', ids.slice(i, i + 100));
+        if (error) throw error;
+      }
+      const value = { ...gcalSetting, ignore_keys: [...new Set([...(gcalSetting?.ignore_keys || []), key])] };
+      const { error } = await supabase.from('app_settings').upsert({ key: 'gcal', value, updated_at: new Date().toISOString() });
+      if (error) throw error;
+      setGcalSetting(value);
+      await dropCalJobs(ids);
+      const idSet = new Set(ids);
+      setCalEvents(p => p.map(e => idSet.has(e.id) ? { ...e, ignored: true } : e));
+      showNotif(`Hidden "${(ev.summary || "").trim()}" (${ids.length}) — future ones skip too`);
+    } catch (err) { showNotif("⚠️ " + err.message); }
   }
 
   // ── BILL FROM SCHEDULE ─────────────────────────────────────────
@@ -2403,6 +2439,10 @@ function JannasDashboard() {
     );
     const unmatched = calEvents.filter(e => !e.client_id && !e.ignored && e.status !== "cancelled" && e.calendar_id === gcalSetting.calendar_id)
       .sort((a, b) => (a.start_date || "").localeCompare(b.start_date || ""));
+    // One row per TITLE (her calendar repeats "Gloria daycare" 90×) — biggest first.
+    const titleGroups = Object.values(unmatched.reduce((g, e) => {
+      const k = normKey(e.summary); (g[k] = g[k] || { ev: e, n: 0 }).n++; return g;
+    }, {})).sort((a, b) => b.n - a.n);
     const synced = calEvents.filter(e => e.client_id && !e.ignored && e.status !== "cancelled" && e.calendar_id === gcalSetting.calendar_id).length;
     return (
       <div className="card">
@@ -2414,16 +2454,16 @@ function JannasDashboard() {
         </>)}
         {unmatched.length > 0 && (
           <div style={{borderTop:"1px solid #eef2f5"}}>
-            <div style={{padding:"10px 18px 4px",fontSize:13,fontWeight:600}}>Needs a client ({unmatched.length})
-              <span style={{fontWeight:400,color:"var(--slate-mid)"}}> — pick once; "Remember" matches future events with the same title</span></div>
-            {unmatched.slice(0, 15).map(ev => {
+            <div style={{padding:"10px 18px 4px",fontSize:13,fontWeight:600}}>Needs a client ({titleGroups.length} title{titleGroups.length !== 1 ? "s" : ""}, {unmatched.length} events)
+              <span style={{fontWeight:400,color:"var(--slate-mid)"}}> — each title once: pick the client, or "Not work" to hide it for good</span></div>
+            {titleGroups.slice(0, 15).map(({ ev, n }) => {
               const d = assignDraft[ev.id] || { client_id: "", remember: true };
               const setD = patch => setAssignDraft(p => ({ ...p, [ev.id]: { ...d, ...patch } }));
               return (
                 <div key={ev.id} style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",padding:"10px 18px",borderBottom:"1px solid #f4f7f9"}}>
                   <div style={{flex:"1 1 220px",minWidth:0}}>
-                    <div style={{fontWeight:600,fontSize:14}}>{ev.summary}</div>
-                    <div style={{fontSize:12,color:"var(--slate-mid)"}}>{fmtDateY(ev.start_date)}{ev.start_time ? ` · ${ev.start_time}` : ""}{ev.location ? ` · ${ev.location}` : ""}</div>
+                    <div style={{fontWeight:600,fontSize:14}}>{ev.summary}{n > 1 && <span style={{fontWeight:400,color:"var(--slate-mid)"}}> ×{n}</span>}</div>
+                    <div style={{fontSize:12,color:"var(--slate-mid)"}}>{n > 1 ? "first " : ""}{fmtDateY(ev.start_date)}{ev.start_time ? ` · ${ev.start_time}` : ""}{ev.location ? ` · ${ev.location}` : ""}</div>
                   </div>
                   <select className="form-select" style={{width:200}} value={d.client_id} onChange={e=>setD({ client_id: e.target.value })}>
                     <option value="">Which client?</option>
@@ -2433,11 +2473,11 @@ function JannasDashboard() {
                     <input type="checkbox" checked={d.remember} onChange={e=>setD({ remember: e.target.checked })} /> Remember
                   </label>
                   <button className="btn btn-primary" onClick={()=>assignCalEvent(ev, d.client_id, d.remember)}>Assign</button>
-                  <button className="btn btn-ghost" title="Not a cleaning — skip it" onClick={()=>ignoreCalEvent(ev)}>Ignore</button>
+                  <button className="btn btn-ghost" title="Not a cleaning — hide every event with this title, now and later" onClick={()=>ignoreCalEvent(ev)}>Not work</button>
                 </div>
               );
             })}
-            {unmatched.length > 15 && <div className="chart-empty">…and {unmatched.length - 15} more. Assigning with "Remember" clears matching ones too.</div>}
+            {titleGroups.length > 15 && <div className="chart-empty">…and {titleGroups.length - 15} more titles — they move up as you clear these.</div>}
           </div>
         )}
       </div>
