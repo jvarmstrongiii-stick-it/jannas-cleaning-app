@@ -17,7 +17,7 @@
 <script type="text/babel">
 const { useState, useEffect, useRef } = React;
 
-const APP_REV = 44;
+const APP_REV = 45;
 
 // ── Supabase config ──────────────────────────────────────────────
 const SUPABASE_URL = "https://hcoslltuiltkkbqcgtzm.supabase.co";
@@ -2063,6 +2063,26 @@ function JannasDashboard() {
     } catch (err) { showNotif("⚠️ " + err.message); }
   }
 
+  // "+ New client…" in Needs a client: create the client (named as Janna
+  // types it, prefilled from the event title), seed a property from the
+  // event's location, then assign the whole title group to them.
+  async function assignCalEventNewClient(ev, name, remember) {
+    if (!requireOwner()) return;
+    const clean = (name || "").trim();
+    if (!clean) { showNotif("⚠️ Type the client's name"); return; }
+    const { data, error } = await supabase.from('clients')
+      .insert({ name: clean, address: ev.location || null }).select().single();
+    if (error) { showNotif("⚠️ " + error.message); return; }
+    if (ev.location) {
+      try {
+        const { data: prop, error: propErr } = await supabase.from('properties').insert({ client_id: data.id, label: null, address: ev.location }).select().single();
+        if (!propErr && prop) setProperties(p => [...p, prop]);
+      } catch {} // non-fatal, same as the other client-creation paths
+    }
+    setClients(p => [...p, data].sort((a,b) => a.name.localeCompare(b.name)));
+    await assignCalEvent(ev, data.id, remember);
+  }
+
   // Delete jobs that came from these calendar events (never invoiced ones).
   async function dropCalJobs(eventIds) {
     const ids = new Set(eventIds);
@@ -2470,14 +2490,18 @@ function JannasDashboard() {
                     <div style={{fontWeight:600,fontSize:14}}>{ev.summary}{n > 1 && <span style={{fontWeight:400,color:"var(--slate-mid)"}}> ×{n}</span>}</div>
                     <div style={{fontSize:12,color:"var(--slate-mid)"}}>{n > 1 ? "first " : ""}{fmtDateY(ev.start_date)}{ev.start_time ? ` · ${ev.start_time}` : ""}{ev.location ? ` · ${ev.location}` : ""}</div>
                   </div>
-                  <select className="form-select" style={{width:200}} value={d.client_id} onChange={e=>setD({ client_id: e.target.value })}>
+                  <select className="form-select" style={{width:200}} value={d.client_id} onChange={e=>setD({ client_id: e.target.value, newName: d.newName ?? (ev.summary || "").trim() })}>
                     <option value="">Which client?</option>
-                    {clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+                    <option value="__new">+ New client…</option>
+                    {[...clients].sort((a, b) => a.name.localeCompare(b.name)).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
                   </select>
+                  {d.client_id === "__new" && (
+                    <input className="form-input" style={{width:200}} placeholder="Client's name" value={d.newName || ""} onChange={e=>setD({ newName: e.target.value })} />
+                  )}
                   <label style={{fontSize:12,display:"flex",gap:4,alignItems:"center"}}>
                     <input type="checkbox" checked={d.remember} onChange={e=>setD({ remember: e.target.checked })} /> Remember
                   </label>
-                  <button className="btn btn-primary" onClick={()=>assignCalEvent(ev, d.client_id, d.remember)}>Assign</button>
+                  <button className="btn btn-primary" onClick={()=>d.client_id === "__new" ? assignCalEventNewClient(ev, d.newName, d.remember) : assignCalEvent(ev, d.client_id, d.remember)}>Assign</button>
                   <button className="btn btn-ghost" title="Not a cleaning — hide every event with this title, now and later" onClick={()=>ignoreCalEvent(ev)}>Not work</button>
                 </div>
               );

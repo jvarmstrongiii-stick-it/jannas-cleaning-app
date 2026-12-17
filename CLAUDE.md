@@ -170,7 +170,10 @@ cancellation; app-side price/cleaner/notes are kept. Ended events →
 completed (billable); cancelled → cancelled. Repeating series frequency
 from the master event's RRULE. Unmatched events show in Schedule →
 "Needs a client", GROUPED BY TITLE (r43) — Assign applies to every event
-with that title (+ Remember = alias for future ones); "Not work" hides every
+with that title (+ Remember = alias for future ones); the picker also has "+ New client…" (r45,
+`assignCalEventNewClient` — name prefilled from the title, property seeded
+from the event location; needed because her calendar regulars weren't in
+the 11 Invoice-Simple clients); "Not work" hides every
 event with that title and saves the key in `app_settings.gcal.ignore_keys`
 so future syncs skip it. Reality check (r43): Janna connected her MAIN
 calendar (jannalflexer@gmail.com), not a dedicated work one — birthdays,
