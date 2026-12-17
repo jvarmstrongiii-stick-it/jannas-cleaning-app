@@ -17,7 +17,7 @@
 <script type="text/babel">
 const { useState, useEffect, useRef } = React;
 
-const APP_REV = 46;
+const APP_REV = 47;
 
 // ── Supabase config ──────────────────────────────────────────────
 const SUPABASE_URL = "https://hcoslltuiltkkbqcgtzm.supabase.co";
@@ -546,8 +546,11 @@ function lastPriceFor(jobs, clientId, address, excludeJobId) {
 // GOOGLE_CLIENT_ID is public by design (OAuth web client, locked to the
 // app's origin in Google Cloud). Empty = calendar features show setup help.
 const GOOGLE_CLIENT_ID = "480673944716-d2at15q7ijs9k0hbl6rdmdb0gfn12gpg.apps.googleusercontent.com";
-const GCAL_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
-const GCAL_TOKEN_KEY = "jannas_gcal_token_v1"; // sessionStorage {token, exp}
+// r47 two-way: read the calendar list + read/WRITE events. Janna is asked
+// once to allow "see and edit events"; the token key is v2 so an old
+// read-only token cached in this tab is never used for writes.
+const GCAL_SCOPE = "https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events";
+const GCAL_TOKEN_KEY = "jannas_gcal_token_v2"; // sessionStorage {token, exp}
 const GCAL_DAYS_BACK = 21, GCAL_DAYS_AHEAD = 120;
 // Calendar only CREATES jobs (and asks "Needs a client") for events on/after
 // this date — everything earlier was billed in Invoice Simple. The 21-day
@@ -629,11 +632,42 @@ function getGoogleToken(interactive) {
     client.requestAccessToken({ prompt: "" });
   });
 }
-async function gapi(token, path) {
-  const res = await fetch("https://www.googleapis.com/calendar/v3/" + path, { headers: { Authorization: "Bearer " + token } });
-  if (res.status === 401) { try { sessionStorage.removeItem(GCAL_TOKEN_KEY); } catch {} throw new Error("Google session expired — tap Sync again."); }
-  if (!res.ok) throw new Error("Google Calendar error " + res.status);
-  return res.json();
+async function gapi(token, path, { method = "GET", body } = {}) {
+  const res = await fetch("https://www.googleapis.com/calendar/v3/" + path, {
+    method, headers: { Authorization: "Bearer " + token, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const fail = msg => { const e = new Error(msg); e.status = res.status; return e; };
+  if (res.status === 401) { try { sessionStorage.removeItem(GCAL_TOKEN_KEY); } catch {} throw fail("Google session expired — tap Sync again."); }
+  if (res.status === 403 && method !== "GET") throw fail("Google didn't allow the app to edit your calendar — tap Sync now and allow \"see and edit events\".");
+  if (!res.ok) throw fail("Google Calendar error " + res.status);
+  return res.status === 204 ? null : res.json();
+}
+// App job -> Google event (two-way sync, r47). Title = client name (+ service
+// type when it isn't the standard clean) so it reads naturally on her phone.
+const GCAL_TZ = "America/New_York", GCAL_JOB_HOURS = 2;
+const GCAL_RRULE = { "Weekly": "RRULE:FREQ=WEEKLY", "Bi-weekly": "RRULE:FREQ=WEEKLY;INTERVAL=2", "Monthly": "RRULE:FREQ=MONTHLY" };
+function jobToGcalEvent(job, clientName, durMin = GCAL_JOB_HOURS * 60) {
+  const [y, mo, d] = (job.date || "").split("-").map(Number);
+  const pad = n => String(n).padStart(2, "0");
+  const ev = {
+    summary: (clientName || "Cleaning") + (job.type && job.type !== "Standard Clean" ? ` · ${job.type}` : ""),
+    location: job.address || "",
+    description: [job.notes, "Booked in Janna's Cleaning app"].filter(Boolean).join("\n\n"),
+    status: "confirmed", // revives an event that was deleted in Google
+    extendedProperties: { private: { jannasJobId: String(job.id) } },
+  };
+  const t = (job.time || "").slice(0, 5);
+  if (/^\d\d:\d\d$/.test(t)) {
+    const [h, mi] = t.split(":").map(Number);
+    const e = new Date(y, mo - 1, d, h, mi + durMin); // numbers, not a parsed string
+    ev.start = { dateTime: `${job.date}T${t}:00`, timeZone: GCAL_TZ };
+    ev.end = { dateTime: `${toDateStr(e.getFullYear(), e.getMonth(), e.getDate())}T${pad(e.getHours())}:${pad(e.getMinutes())}:00`, timeZone: GCAL_TZ };
+  } else {
+    const n = new Date(y, mo - 1, d + 1);
+    ev.start = { date: job.date }; ev.end = { date: toDateStr(n.getFullYear(), n.getMonth(), n.getDate()) };
+  }
+  return ev;
 }
 
 // ── BOOKS (reports) ─────────────────────────────────────────────
@@ -1564,6 +1598,7 @@ function JannasDashboard() {
       setShowBookModal(false);
       resetBookForm();
       showNotif("✓ Job booked successfully");
+      syncJobToGcal({ ...data, client: data.clients?.name });
     } catch (err) {
       showNotif("⚠️ " + err.message);
     }
@@ -1592,6 +1627,7 @@ function JannasDashboard() {
       setJobs(p => p.map(j => j.id === editJob.id ? { ...data, client: data.clients?.name || "Unknown" } : j));
       setEditJob(null);
       showNotif("✓ Job updated");
+      syncJobToGcal({ ...data, client: data.clients?.name });
     } catch (err) {
       showNotif("⚠️ " + err.message);
     }
@@ -1599,12 +1635,15 @@ function JannasDashboard() {
 
   async function handleDeleteJob(id) {
     if (!requireOwner()) return;
+    const gone = jobs.find(j => j.id === id);
+    if (gone?.gcal_event_id && gcalSetting?.calendar_id && !window.confirm("Delete this job? It will also be removed from Google Calendar.")) return;
     try {
       const { error } = await supabase.from('jobs').delete().eq('id', id);
       if (error) throw error;
       setJobs(p => p.filter(j => j.id !== id));
       setEditJob(null);
       showNotif("🗑 Job removed");
+      syncJobToGcal(gone, { deleted: true });
     } catch (err) {
       showNotif("⚠️ " + err.message);
     }
@@ -1931,14 +1970,14 @@ function JannasDashboard() {
   // Turn matched calendar rows into jobs (create or update). Google is the
   // source for date/time/location/cancellation; price, cleaner and notes
   // edited in the app are kept.
-  async function materializeJobs(rows, recurrenceById = {}) {
+  async function materializeJobs(rows, recurrenceById = {}, jobList = jobs) {
     const nowStr = localNowStr();
-    const byEvent = Object.fromEntries(jobs.filter(j => j.gcal_event_id).map(j => [j.gcal_event_id, j]));
+    const byEvent = Object.fromEntries(jobList.filter(j => j.gcal_event_id).map(j => [j.gcal_event_id, j]));
     const created = [], updates = [];
-    const pool = [...jobs];
+    const pool = [...jobList];
     for (const r of rows) {
       if (!r.client_id || r.ignored) continue;
-      const job = byEvent[r.id] || (r.job_id && jobs.find(j => j.id === r.job_id));
+      const job = byEvent[r.id] || (r.job_id && jobList.find(j => j.id === r.job_id));
       const ended = (r.start_date + "T" + (r.end_time || "23:59")) < nowStr;
       if (r.status === "cancelled") {
         if (job && job.status !== "cancelled") updates.push([job.id, { status: "cancelled" }]);
@@ -1980,6 +2019,103 @@ function JannasDashboard() {
     return { created: made.length, updated: updates.length };
   }
 
+  // ── APP → GOOGLE (two-way, r47) ────────────────────────────────
+  const gcalEventsPath = cfg => "calendars/" + encodeURIComponent(cfg.calendar_id) + "/events";
+
+  // Create or update one job's Google event; returns its event id.
+  async function pushJobToGcal(job, token, cfg = gcalSetting) {
+    const clientName = clients.find(c => c.id === job.client_id)?.name || job.client;
+    const body = jobToGcalEvent(job, clientName);
+    let eventId = job.gcal_event_id;
+    if (eventId) {
+      // Existing event (often one Janna typed in Google): only move it —
+      // keep HER title, notes and real length; change date/time/address.
+      const evPath = gcalEventsPath(cfg) + "/" + encodeURIComponent(eventId);
+      try {
+        const cur = await gapi(token, evPath);
+        const s0 = Date.parse(cur?.start?.dateTime || ""), e0 = Date.parse(cur?.end?.dateTime || "");
+        const dur = s0 && e0 && e0 > s0 ? Math.round((e0 - s0) / 60000) : GCAL_JOB_HOURS * 60;
+        const moved = jobToGcalEvent(job, clientName, dur);
+        const patch = { start: moved.start, end: moved.end, status: "confirmed" };
+        if (job.address) patch.location = job.address;
+        await gapi(token, evPath, { method: "PATCH", body: patch });
+      }
+      catch (e) { if (e.status === 404 || e.status === 410) eventId = null; else throw e; }
+    }
+    if (!eventId) {
+      const rr = GCAL_RRULE[job.recurring];
+      const made = await gapi(token, gcalEventsPath(cfg), { method: "POST", body: rr ? { ...body, recurrence: [rr] } : body });
+      eventId = made.id;
+      if (rr) { // link this job to the FIRST occurrence; sync makes jobs for the rest
+        try {
+          const inst = await gapi(token, gcalEventsPath(cfg) + "/" + encodeURIComponent(made.id) + "/instances?maxResults=1");
+          if (inst?.items?.[0]?.id) eventId = inst.items[0].id;
+        } catch {}
+      }
+    }
+    const { error } = await supabase.from('jobs').update({ gcal_event_id: eventId, gcal_dirty: false }).eq('id', job.id);
+    if (error) throw error;
+    return eventId;
+  }
+
+  async function deleteGcalEvent(eventId, token, cfg = gcalSetting) {
+    try { await gapi(token, gcalEventsPath(cfg) + "/" + encodeURIComponent(eventId), { method: "DELETE" }); }
+    catch (e) { if (e.status !== 404 && e.status !== 410) throw e; }
+  }
+
+  async function saveGcalSetting(value) {
+    const { error } = await supabase.from('app_settings').upsert({ key: 'gcal', value, updated_at: new Date().toISOString() });
+    if (error) throw error;
+    setGcalSetting(value);
+  }
+
+  // Called right after a job is booked / edited / cancelled / deleted in the
+  // app. Uses this tab's Google token if it still has one (no popup — we're
+  // past the tap); otherwise queues it, and the next Sync sends it.
+  async function syncJobToGcal(job, { deleted = false } = {}) {
+    if (!session || !gcalSetting?.calendar_id || !job) return;
+    const removing = deleted || job.status === "cancelled";
+    if (removing ? !job.gcal_event_id : (job.date || "") < GCAL_JOBS_FROM) return;
+    try {
+      const token = await getGoogleToken(false);
+      if (removing) await deleteGcalEvent(job.gcal_event_id, token);
+      else {
+        const id = await pushJobToGcal(job, token);
+        setJobs(p => p.map(j => j.id === job.id ? { ...j, gcal_event_id: id, gcal_dirty: false } : j));
+      }
+    } catch (err) {
+      try {
+        if (deleted) await saveGcalSetting({ ...gcalSetting, pending_deletes: [...new Set([...(gcalSetting.pending_deletes || []), job.gcal_event_id])] });
+        else {
+          await supabase.from('jobs').update({ gcal_dirty: true }).eq('id', job.id);
+          setJobs(p => p.map(j => j.id === job.id ? { ...j, gcal_dirty: true } : j));
+        }
+      } catch {}
+      showNotif(err.message === "no-token" ? "✓ Saved — it goes on Google Calendar at your next ↻ Sync" : "⚠️ Saved here — Google Calendar will catch up at the next Sync (" + err.message + ")");
+    }
+  }
+
+  // At the start of every Sync: send queued deletes, then every job that's
+  // edited-but-not-sent or not on Google yet (from the cutoff date on).
+  async function flushGcalPushes(token, cfg) {
+    let pushed = 0;
+    const pend = cfg.pending_deletes || [];
+    for (const id of pend) await deleteGcalEvent(id, token, cfg);
+    if (pend.length) { cfg = { ...cfg, pending_deletes: [] }; await saveGcalSetting(cfg); }
+    const linked = {};
+    for (const j of jobs) {
+      if (!j.client_id || (j.date || "") < GCAL_JOBS_FROM) continue;
+      if (j.status === "cancelled") {
+        if (j.gcal_dirty && j.gcal_event_id) { await deleteGcalEvent(j.gcal_event_id, token, cfg); await supabase.from('jobs').update({ gcal_dirty: false }).eq('id', j.id); }
+        continue;
+      }
+      if (!j.gcal_dirty && j.gcal_event_id) continue;
+      linked[j.id] = await pushJobToGcal(j, token, cfg); pushed++;
+    }
+    const jobsNow = jobs.map(j => linked[j.id] ? { ...j, gcal_event_id: linked[j.id], gcal_dirty: false } : j);
+    return { cfg, pushed, jobsNow };
+  }
+
   async function syncCalendar({ interactive, setting } = {}) {
     const cfg = setting || gcalSetting;
     if (!cfg?.calendar_id || !session) return;
@@ -1989,6 +2125,10 @@ function JannasDashboard() {
     setGcalBusy(true);
     try {
       const token = await getGoogleToken(interactive);
+      // App -> Google first (r47): pending edits/deletes go up BEFORE we pull,
+      // so a stale Google copy can't overwrite an edit made in the app.
+      const flushed = await flushGcalPushes(token, cfg);
+      const jobsNow = flushed.jobsNow;
       const now = Date.now();
       const base = new URLSearchParams({
         singleEvents: "true", showDeleted: "true", maxResults: "2500",
@@ -2005,6 +2145,13 @@ function JannasDashboard() {
 
       const prevById = Object.fromEntries(calEvents.map(e => [e.id, e]));
       const ignoreKeys = new Set(cfg.ignore_keys || []); // titles hidden with "Not work"
+      // Events the app created itself belong to that job's client (and so do
+      // the other occurrences of a repeating one: instance id = master_time).
+      const linkClient = {}, seriesClient = {};
+      for (const j of jobsNow) if (j.gcal_event_id) {
+        linkClient[j.gcal_event_id] = j.client_id;
+        if (j.gcal_event_id.includes("_")) seriesClient[j.gcal_event_id.split("_")[0]] = j.client_id;
+      }
       const syncedAt = new Date().toISOString();
       const rows = [];
       for (const ev of items) {
@@ -2015,7 +2162,7 @@ function JannasDashboard() {
         }
         const skip = isNonWorkEvent(ev, f) || ignoreKeys.has(normKey(f.summary));
         rows.push({ ...f, calendar_id: cfg.calendar_id,
-          client_id: skip ? null : (prev?.client_id ?? matchClient(f, clients, properties, calAliases)),
+          client_id: skip ? null : (prev?.client_id ?? linkClient[f.id] ?? seriesClient[f.recurring_event_id] ?? matchClient(f, clients, properties, calAliases)),
           job_id: skip ? null : (prev?.job_id ?? null), ignored: skip || (prev?.ignored ?? false), synced_at: syncedAt });
       }
       // Events we had inside this window that Google no longer returns at all
@@ -2033,18 +2180,18 @@ function JannasDashboard() {
       }
       // Real frequency for repeating events (one lookup per series that's about to become a job)
       const recurrenceById = {};
-      const needSeries = [...new Set(rows.filter(r => r.recurring_event_id && r.client_id && !jobs.some(j => j.gcal_event_id === r.id)).map(r => r.recurring_event_id))];
+      const needSeries = [...new Set(rows.filter(r => r.recurring_event_id && r.client_id && !jobsNow.some(j => j.gcal_event_id === r.id)).map(r => r.recurring_event_id))];
       for (const sid of needSeries.slice(0, 50)) {
         try { const m = await gapi(token, calPath + "/" + encodeURIComponent(sid)); recurrenceById[sid] = rruleToRecurrence(m.recurrence); } catch {}
       }
       await dropCalJobs(rows.filter(r => r.ignored).map(r => r.id));
-      const res = await materializeJobs(rows, recurrenceById);
-      const value = { ...cfg, last_sync: syncedAt };
+      const res = await materializeJobs(rows, recurrenceById, jobsNow);
+      const value = { ...flushed.cfg, last_sync: syncedAt };
       await supabase.from('app_settings').upsert({ key: 'gcal', value, updated_at: syncedAt });
       setGcalSetting(value);
       await loadAll({ silent: true });
       const unmatched = rows.filter(r => !r.client_id && !r.ignored && r.status !== "cancelled" && r.start_date >= GCAL_JOBS_FROM).length;
-      showNotif(`✓ Calendar synced — ${res.created} new job${res.created !== 1 ? "s" : ""}, ${res.updated} updated${unmatched ? `, ${unmatched} need a client` : ""}`);
+      showNotif(`✓ Calendar synced — ${res.created} new job${res.created !== 1 ? "s" : ""}, ${res.updated} updated${flushed.pushed ? `, ${flushed.pushed} sent to Google` : ""}${unmatched ? `, ${unmatched} need a client` : ""}`);
     } catch (err) {
       if (err.message !== "no-token") showNotif("⚠️ " + err.message);
     } finally { gcalSyncing.current = false; setGcalBusy(false); }

@@ -150,8 +150,8 @@ The recurrence/jobs column hides on phones (`.hide-sm`). Sales tax payments are 
 P&L expense (pass-through liability) — only NJ penalties/interest are.
 
 ## Google Calendar sync (r37, migration 013)
-Janna schedules in a dedicated Google work calendar; the app is read-only
-on it. No server: the signed-in owner's browser gets a 1-hour
+Janna schedules in her main Google calendar. TWO-WAY since r47 (was
+read-only r37–r46) — see "App → Google" at the end of this section. No server: the signed-in owner's browser gets a 1-hour
 calendar.readonly token via Google Identity Services (`getGoogleToken`,
 cached in sessionStorage) using `GOOGLE_CLIENT_ID` (public OAuth web client
 in Google Cloud project `jannas-cleaning-app`, owned by the user's Google
@@ -192,7 +192,29 @@ grouped per client (optional one-per-property), creates invoices via
 `save_invoice` with sequential numbers. Calendar events carry no prices —
 first invoice per client sets them (save_invoice copies rate → jobs.price).
 Settings live in `app_settings` key 'gcal' = {calendar_id, calendar_name,
-last_sync}. Test with mock2.js-style fake `window.google` + fetch.
+last_sync, ignore_keys, pending_deletes}.
+
+App → Google (r47, migration 015 `jobs.gcal_dirty`): scope is now
+calendar.readonly + calendar.events (token cache key v2 so an old read-only
+token is never used; Janna re-consents once). After Book / Edit / Delete /
+cancel, `syncJobToGcal()` pushes using the tab's cached token only (no
+popup — the user gesture is gone after the DB await); no token or an error
+→ job gets `gcal_dirty=true` (or the event id goes into
+`gcal.pending_deletes` for a deleted job). `syncCalendar()` calls
+`flushGcalPushes()` FIRST (before pulling, so a stale Google copy can't
+overwrite an app edit): pending deletes, cancelled+dirty jobs → delete
+event, and every job dated ≥ GCAL_JOBS_FROM that's dirty or has no
+gcal_event_id → `pushJobToGcal()`. New event: title = client name (+ type
+if not Standard Clean), 2h default, America/New_York, notes + "Booked in
+Janna's Cleaning app", extendedProperties.private.jannasJobId; a Weekly/
+Bi-weekly/Monthly job creates a repeating event and links the job to its
+FIRST instance (sync makes jobs for the rest; `seriesClient` maps master
+id → client so they don't land in Needs a client). EXISTING event (often
+one she typed): GET it, PATCH only start/end (keeping her real duration),
+location, status — never her title/description. materializeJobs takes the
+post-flush job list (`jobsNow`) — with the stale `jobs` closure it would
+re-insert pushed events and hit the gcal_event_id unique constraint.
+Deleting a job that has an event asks first ("also removed from Google"). Test with mock2.js-style fake `window.google` + fetch.
 
 ## Books tab (owner-only, signed in)
 P&L (period presets + Accrual/Cash toggle, month-by-month breakdown), NJ
