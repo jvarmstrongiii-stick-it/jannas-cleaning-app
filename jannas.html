@@ -17,7 +17,7 @@
 <script type="text/babel">
 const { useState, useEffect, useRef } = React;
 
-const APP_REV = 43;
+const APP_REV = 44;
 
 // ── Supabase config ──────────────────────────────────────────────
 const SUPABASE_URL = "https://hcoslltuiltkkbqcgtzm.supabase.co";
@@ -548,7 +548,11 @@ function lastPriceFor(jobs, clientId, address, excludeJobId) {
 const GOOGLE_CLIENT_ID = "480673944716-d2at15q7ijs9k0hbl6rdmdb0gfn12gpg.apps.googleusercontent.com";
 const GCAL_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
 const GCAL_TOKEN_KEY = "jannas_gcal_token_v1"; // sessionStorage {token, exp}
-const GCAL_DAYS_BACK = 60, GCAL_DAYS_AHEAD = 120;
+const GCAL_DAYS_BACK = 21, GCAL_DAYS_AHEAD = 120;
+// Calendar only CREATES jobs (and asks "Needs a client") for events on/after
+// this date — everything earlier was billed in Invoice Simple. The 21-day
+// look-back above is only so already-made jobs still flip to completed.
+const GCAL_JOBS_FROM = "2026-12-17";
 
 function normKey(s) { return (s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
 function guessServiceType(text) {
@@ -1949,6 +1953,7 @@ function JannasDashboard() {
         if (job.status === "cancelled") patch.status = ended ? "completed" : "scheduled"; // un-cancelled in Google
         if (Object.keys(patch).length) updates.push([job.id, patch]);
       } else {
+        if (r.start_date < GCAL_JOBS_FROM) continue; // pre-cutoff: billed in Invoice Simple
         const client = clients.find(c => c.id === r.client_id);
         const address = r.location || client?.address || "";
         const price = lastPriceFor(pool, r.client_id, address);
@@ -2029,7 +2034,7 @@ function JannasDashboard() {
       await supabase.from('app_settings').upsert({ key: 'gcal', value, updated_at: syncedAt });
       setGcalSetting(value);
       await loadAll({ silent: true });
-      const unmatched = rows.filter(r => !r.client_id && !r.ignored && r.status !== "cancelled").length;
+      const unmatched = rows.filter(r => !r.client_id && !r.ignored && r.status !== "cancelled" && r.start_date >= GCAL_JOBS_FROM).length;
       showNotif(`✓ Calendar synced — ${res.created} new job${res.created !== 1 ? "s" : ""}, ${res.updated} updated${unmatched ? `, ${unmatched} need a client` : ""}`);
     } catch (err) {
       if (err.message !== "no-token") showNotif("⚠️ " + err.message);
@@ -2437,7 +2442,7 @@ function JannasDashboard() {
         <div className="chart-empty">Connect Janna's work calendar — her cleanings there become jobs here automatically, ready to invoice.</div>
       </div>
     );
-    const unmatched = calEvents.filter(e => !e.client_id && !e.ignored && e.status !== "cancelled" && e.calendar_id === gcalSetting.calendar_id)
+    const unmatched = calEvents.filter(e => !e.client_id && !e.ignored && e.status !== "cancelled" && e.calendar_id === gcalSetting.calendar_id && (e.start_date || "") >= GCAL_JOBS_FROM)
       .sort((a, b) => (a.start_date || "").localeCompare(b.start_date || ""));
     // One row per TITLE (her calendar repeats "Gloria daycare" 90×) — biggest first.
     const titleGroups = Object.values(unmatched.reduce((g, e) => {

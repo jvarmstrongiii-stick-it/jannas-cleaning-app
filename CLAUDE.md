@@ -160,7 +160,7 @@ user; authorized JS origin https://jannas-cleaning-app.vercel.app only — so
 the Connect flow can't be tested from a preview URL or locally). The client
 secret is unused by design (token flow) — never commit it.
 So sync runs on "↻ Sync now" or auto on load if this tab still has a valid
-token — never in the background. `syncCalendar()` pulls -60/+120 days with
+token — never in the background. `syncCalendar()` pulls -21/+120 days (r44: jobs and "Needs a client" only for events on/after `GCAL_JOBS_FROM` = 2026-12-17 — earlier work was billed in Invoice Simple, and the first sync's Oct–Dec calendar jobs were deleted so they can't be double-billed; the look-back only keeps existing jobs' status current) with
 singleEvents+showDeleted, upserts `calendar_events` (id = Google instance
 id), matches clients via `matchClient()` (remembered title alias in
 `calendar_aliases` → client name in title → saved property / client street
