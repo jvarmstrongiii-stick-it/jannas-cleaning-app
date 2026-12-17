@@ -261,7 +261,11 @@ anon policy and revoked anon table/function privileges.
 Flow: `SignInScreen` (top-level component) — Sign in / "First time? Set up
 login" (signUp) / "Forgot password?" (resetPasswordForEmail; the
 PASSWORD_RECOVERY auth event flips `recovery` and shows "Choose a new
-password" → updateUser). A new auth user is linked to the `cleaners` row
+password" → updateUser). Gotcha (r42): "Set up login" with an email that
+ALREADY has a login returns success but Supabase sends NO email
+(`user_repeated_signup` in auth logs) — Janna sat waiting for a
+confirmation that never came. signUp now detects `user.identities.length
+=== 0` and tells them to sign in / use Forgot password instead. A new auth user is linked to the `cleaners` row
 with the same email by the `link_auth_user_to_cleaner` trigger, so to add a
 team member Janna puts their EMAIL on the Team screen first, then they set
 up their login. Signed in but no linked/active cleaners row → "Not on the

@@ -17,7 +17,7 @@
 <script type="text/babel">
 const { useState, useEffect, useRef } = React;
 
-const APP_REV = 41;
+const APP_REV = 42;
 
 // ── Supabase config ──────────────────────────────────────────────
 const SUPABASE_URL = "https://hcoslltuiltkkbqcgtzm.supabase.co";
@@ -1054,6 +1054,14 @@ function SignInScreen({ recovery, onRecoveryDone }) {
           email: email.trim(), password, options: { emailRedirectTo: window.location.origin },
         });
         if (error) throw error;
+        // Email already has a login: Supabase answers "success" with an empty
+        // identities list and sends NO email (anti-enumeration) — so say so
+        // instead of leaving them waiting for a confirmation that never comes.
+        if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+          setMode("signin"); setPassword("");
+          setMsg(`🔑 ${email.trim()} already has a login — no new email is coming. Sign in with your password, or tap "Forgot password?" to get a reset link.`);
+          return;
+        }
         if (!data.session) {
           setMode("signin"); setPassword("");
           setMsg(`✉️ Check ${email.trim()} for a confirmation link, click it, then sign in here.`);
