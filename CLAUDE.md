@@ -325,6 +325,16 @@ Upwork portfolio screenshots (r39) taken from a fake-data preview
 the live site via `.vercelignore`. Case study doc:
 https://claude.ai/code/artifact/9cc77c0c-3a47-4abd-9dc5-4e3dede4e319
 
+## Help tab (r48)
+`renderHelp()` is the user guide built into the app (❓ Help, last nav item,
+visible to everyone; owner-only sections hidden from cleaners). Collapsible
+`<details className="help-sec">` sections, no state. The Google Calendar
+card's "How this works" link opens it. KEEP IT CURRENT: when a feature's
+behavior or a button label changes, update its Help section in the same
+commit. (The shareable Docs version of the calendar guide is
+https://claude.ai/artifact/JHssUkDpU9GwYdxCD8Mbvf — in-app Help is the
+source of truth now.)
+
 ## Self-Update Protocol
 Before every commit, ask: would a new session be confused by something
 introduced here? If yes, update this file in the same commit.

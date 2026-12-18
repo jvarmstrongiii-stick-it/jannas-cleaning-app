@@ -17,7 +17,7 @@
 <script type="text/babel">
 const { useState, useEffect, useRef } = React;
 
-const APP_REV = 47;
+const APP_REV = 48;
 
 // ── Supabase config ──────────────────────────────────────────────
 const SUPABASE_URL = "https://hcoslltuiltkkbqcgtzm.supabase.co";
@@ -139,6 +139,21 @@ const styles = `
     display: flex; align-items: center; justify-content: space-between;
   }
   .card-title { font-family: var(--font-display); font-size: 20px; font-weight: 600; color: var(--slate); }
+  /* HELP (r48) — <details> sections, no state needed */
+  .help-sec { border-top: 1px solid #eef2f5; }
+  .help-sec:first-of-type { border-top: none; }
+  .help-sec > summary { cursor: pointer; padding: 14px 18px; font-weight: 600; font-size: 15px; list-style: none; display: flex; justify-content: space-between; align-items: center; }
+  .help-sec > summary::-webkit-details-marker { display: none; }
+  .help-sec > summary::after { content: "＋"; color: var(--slate-mid); font-weight: 400; }
+  .help-sec[open] > summary::after { content: "－"; }
+  .help-body { padding: 0 18px 16px; font-size: 14px; line-height: 1.55; color: var(--slate); }
+  .help-body p { margin: 0 0 10px; }
+  .help-body ul { margin: 0 0 10px; padding-left: 20px; }
+  .help-body li { margin-bottom: 4px; }
+  .help-body table { width: 100%; border-collapse: collapse; margin: 4px 0 12px; font-size: 13px; }
+  .help-body th, .help-body td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #eef2f5; vertical-align: top; }
+  .help-body th { color: var(--slate-mid); font-weight: 600; }
+  .help-tip { background: #f2f8fb; border-left: 3px solid var(--ocean); padding: 8px 12px; border-radius: 6px; margin: 4px 0 10px; }
   .card-body { padding: 0; }
 
   /* BADGES */
@@ -610,6 +625,11 @@ function matchClient(f, clients, properties, aliases) {
   for (const p of properties) { const st = streetOf(p.address); if (st.length >= 6 && loc.includes(st)) return p.client_id; }
   for (const c of clients) { const st = streetOf(c.address); if (st.length >= 6 && loc.includes(st)) return c.id; }
   return null;
+}
+// Help tab section. Top-level (not defined inside a render) so an open
+// section doesn't snap shut whenever the dashboard re-renders.
+function HelpSec({ title, open, children }) {
+  return <details className="help-sec" open={open}><summary>{title}</summary><div className="help-body">{children}</div></details>;
 }
 function getGoogleToken(interactive) {
   return new Promise((resolve, reject) => {
@@ -1395,6 +1415,7 @@ function JannasDashboard() {
     ...(isOwner ? [{ id:"invoices", icon:"🧾", label:"Invoices" }] : []),
     ...(isOwner ? [{ id:"books", icon:"📊", label:"Books" }] : []),
     ...(isOwner ? [{ id:"team", icon:"🧺", label:"Team" }] : []),
+    { id:"help", icon:"❓", label:"Help" },
   ];
 
   const pageTitles = {
@@ -1402,7 +1423,8 @@ function JannasDashboard() {
     jobs: "Jobs",
     schedule: "Schedule",
     clients: "Clients",
-    notes: "Notes"
+    notes: "Notes",
+    help: "Help"
   };
 
   // ── STATS ──────────────────────────────────────────────────────
@@ -2603,7 +2625,8 @@ function JannasDashboard() {
   const renderGcalCard = () => {
     const head = (right) => (
       <div className="card-header">
-        <div className="card-title" style={{fontSize:17}}>📆 Google Calendar{gcalSetting?.calendar_name ? ` · ${gcalSetting.calendar_name}` : ""}</div>
+        <div className="card-title" style={{fontSize:17}}>📆 Google Calendar{gcalSetting?.calendar_name ? ` · ${gcalSetting.calendar_name}` : ""}
+          <span style={{fontSize:12,fontFamily:"var(--font-body)",fontWeight:400,color:"var(--ocean)",cursor:"pointer",marginLeft:8}} onClick={()=>setActiveNav("help")}>How this works</span></div>
         <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>{right}</div>
       </div>
     );
@@ -3258,7 +3281,118 @@ function JannasDashboard() {
     ) : null,
   };
 
-  const pages = { dashboard: renderDashboard, jobs: renderJobs, schedule: renderSchedule, clients: renderClients, notes: renderNotes, team: renderTeam, invoices: renderInvoices, books: renderBooks };
+  // ── HELP (r48) ─────────────────────────────────────────────────
+  // The user guide, built in. Keep it in step with how the app actually
+  // behaves — when a feature changes, update its section here too.
+  // Owner-only sections are hidden from cleaners (they can't use them).
+  const renderHelp = () => {
+    const Sec = HelpSec;
+    return (
+      <div className="card">
+        <div className="card-header"><div className="card-title">🏖️ How the app works</div>
+          <span style={{fontSize:12,color:"var(--slate-mid)"}}>Tap a topic to open it</span></div>
+
+        <Sec title="🧭 Getting around" open>
+          <ul>
+            <li><b>Dashboard</b>: today's jobs and the week ahead{isOwner ? ", plus unpaid invoices" : ""}.</li>
+            <li><b>Jobs</b>: every cleaning. The <b>✓</b> button on a job marks it done.</li>
+            <li><b>Schedule</b>: the month calendar (or a list). Tap a day to see its jobs.</li>
+            <li><b>Clients</b>: names, phones, addresses{isOwner ? " and what each client owes" : ""}.</li>
+            <li><b>Notes</b>: quick notes about a client (gate codes, pets, keys).</li>
+            {isOwner && <li><b>Invoices</b>, <b>Books</b> and <b>Team</b>: only you see these.</li>}
+          </ul>
+        </Sec>
+
+        <Sec title="🔑 Signing in">
+          <ul>
+            <li>Sign in with your email and password. You stay signed in on that phone.</li>
+            <li><b>Forgot password?</b> sends a reset link to your email (check spam). Type your email carefully: if it's misspelled, no email comes and the app can't tell you.</li>
+            <li><b>First time? Set up login</b> is only for someone new to the team. If you already have a login, use <b>Sign in</b>.</li>
+            <li>To sign out: tap your initials at the top right → <b>Sign out</b>.</li>
+          </ul>
+        </Sec>
+
+        {isOwner && <Sec title="📆 Google Calendar + the app">
+          <p>Keep using your Google Calendar like you always do. The app keeps up with it, <b>in both directions</b>.</p>
+          <ul>
+            <li><b>Google Calendar is the "when and where":</b> day, time, address, cancelled or not.</li>
+            <li><b>The app is the "who and how much":</b> which client, price, cleaner, invoice.</li>
+          </ul>
+          <table><thead><tr><th>You do this…</th><th>…and this happens</th></tr></thead><tbody>
+            <tr><td>Add a cleaning in Google</td><td>It becomes a job in the app</td></tr>
+            <tr><td>Move or cancel it in Google</td><td>The job moves or is cancelled</td></tr>
+            <tr><td>The cleaning's time passes</td><td>The job is marked completed, ready to bill</td></tr>
+            <tr><td><b>+ Book Job</b> in the app</td><td>An event appears on your calendar (client, time, address)</td></tr>
+            <tr><td>Edit a job's day, time or address in the app</td><td>The event moves (your title, notes and length are kept)</td></tr>
+            <tr><td>Cancel or delete a job in the app</td><td>The event is removed (the app asks first)</td></tr>
+            <tr><td>Change price or cleaner, or mark complete</td><td>Nothing on Google; that's app-only</td></tr>
+          </tbody></table>
+          <div className="help-tip">The app catches up when you <b>open it</b> or tap <b>↻ Sync now</b> (Schedule tab, Google Calendar box). It doesn't update while it's closed.</div>
+          <ul>
+            <li>Changes made in the app while Google isn't connected aren't lost. They go up at your next <b>↻ Sync now</b>.</li>
+            <li>Google may ask once to let the app <b>see and edit</b> your events. Tap <b>Allow</b>, with editing ticked, or app bookings can't reach your calendar.</li>
+            <li>Only cleanings from Dec 17 on are brought in. Older work is already in your invoices, so nothing is billed twice.</li>
+            <li>New events from the app are 2 hours long. Drag them in Google to change.</li>
+          </ul>
+        </Sec>}
+
+        {isOwner && <Sec title="🐚 “Needs a client”: sorting your calendar">
+          <p>Your calendar has life stuff in it too, so the app asks about anything it can't place. It's under the Google Calendar box on <b>Schedule</b>, with each title shown <b>once</b> (e.g. "Angie OC clean ×9").</p>
+          <table><thead><tr><th>If it's…</th><th>Do this</th></tr></thead><tbody>
+            <tr><td>A cleaning for a client already in the app</td><td>Pick them in <b>Which client?</b> → <b>Assign</b></td></tr>
+            <tr><td>A cleaning for someone new</td><td><b>+ New client…</b> → fix the name → <b>Assign</b></td></tr>
+            <tr><td>Not work (daycare, nails, bills…)</td><td><b>Not work</b>. It's hidden for good</td></tr>
+          </tbody></table>
+          <p>Leave <b>Remember</b> ticked and the app learns that title. Next time it goes straight to that client. Like a bank feed: match it once, it remembers.</p>
+          <ul>
+            <li>Birthdays and anniversaries are skipped automatically.</li>
+            <li>Keep titles the same each time ("Angie OC clean", not sometimes "Angie"). A new spelling just asks once.</li>
+            <li>Putting the address in the event's <b>Location</b> helps the app match the client and gives cleaners the right address.</li>
+            <li>Repeating events work: each visit becomes its own job, about 4 months ahead. Ending the repeat cancels the rest.</li>
+          </ul>
+        </Sec>}
+
+        {isOwner && <Sec title="🧾 Invoices and getting paid">
+          <ul>
+            <li><b>Bill from Schedule</b> (Invoices tab): pick a month and the app gathers every completed, not-yet-billed job by client, then makes the invoices in one go.</li>
+            <li>Prices are remembered: once you've charged a client, their next job starts with that price.</li>
+            <li>Open an invoice to <b>Print / PDF</b>, <b>Email</b> it, or <b>Record Payment</b> when they pay.</li>
+            <li>Unpaid invoices show on the Dashboard and next to each client on the Clients tab.</li>
+          </ul>
+        </Sec>}
+
+        {isOwner && <Sec title="📊 Books and NJ sales tax">
+          <ul>
+            <li><b>Books</b> shows profit and loss, sales tax by quarter, and a general ledger. It's all filled in from your invoices, payments and expenses.</li>
+            <li><b>+ Expense</b> for supplies, gas, help you paid.</li>
+            <li><b>Pay NJ Sales Tax</b> when you file: enter the check number or EFT confirmation and which quarter it's for.</li>
+          </ul>
+        </Sec>}
+
+        {isOwner && <Sec title="🧺 Adding someone to your team">
+          <ol style={{margin:"0 0 10px",paddingLeft:20}}>
+            <li>On <b>Team</b>, add them with their <b>email address</b>.</li>
+            <li>They open the app and tap <b>First time? Set up login</b> with that same email.</li>
+            <li>They confirm their email, then sign in. They can see jobs and mark them complete, but never money.</li>
+          </ol>
+        </Sec>}
+
+        <Sec title="🛠️ Quick fixes">
+          <table><tbody>
+            <tr><td>Something looks old or missing</td><td>Pull down to refresh, or close and reopen the app.</td></tr>
+            <tr><td>"Not on the team yet"</td><td>Janna needs to add your email on the Team screen first.</td></tr>
+            {isOwner && <tr><td>A Google cleaning isn't in the app</td><td>Tap <b>↻ Sync now</b>. Still missing? Check <b>Needs a client</b>.</td></tr>}
+            {isOwner && <tr><td>An app job isn't on my calendar</td><td>Tap <b>↻ Sync now</b> and allow "see and edit" if Google asks.</td></tr>}
+            {isOwner && <tr><td>Hid something by mistake with Not work</td><td>Ask your app helper to bring that title back.</td></tr>}
+            <tr><td>Anything else</td><td>Send a screenshot to your app helper.</td></tr>
+          </tbody></table>
+          <p style={{fontSize:12,color:"var(--slate-mid)"}}>App version r{APP_REV}</p>
+        </Sec>
+      </div>
+    );
+  };
+
+  const pages = { dashboard: renderDashboard, jobs: renderJobs, schedule: renderSchedule, clients: renderClients, notes: renderNotes, team: renderTeam, invoices: renderInvoices, books: renderBooks, help: renderHelp };
 
   return (
     <>
